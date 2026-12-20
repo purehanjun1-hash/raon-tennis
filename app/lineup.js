@@ -215,7 +215,6 @@
     return `<table class="lu-tbl"><thead><tr><th>이름</th><th>경기</th><th>승</th><th>무</th><th>패</th><th>승률</th><th>득실</th></tr></thead><tbody>
       ${list.map((x) => `<tr><td>${nm(x.name)}</td><td>${x.n}</td><td>${x.w}</td><td>${x.d}</td><td>${x.l}</td><td><b>${pct(x)}</b></td><td>${diff(x)}</td></tr>`).join("")}</tbody></table>`;
   }
-  let hist = null; // 서버에 저장된 전체 기록 (한 번 불러오면 기억)
 
   function kakaoText() {
     const r = st.result; if (!r) return "";
@@ -241,6 +240,9 @@
   // ---------- 화면 ----------
   function render(view, ui) {
     const toast = (ui && ui.toast) || alert;
+    const store = ui.store;
+    let hist = [], histErr = false;
+    try { hist = store.all(); } catch (e) { histErr = true; }
     const G = Number(st.games) || 1;
     const opt = (n, v, label) => `<option value="${n}" ${String(v) === String(n) ? "selected" : ""}>${label}</option>`;
     const on = st.people.filter((p) => p.on);
@@ -286,8 +288,11 @@
       </div>
       <div class="btns"><button class="btn ghost" id="luAgain">🔀 다시 짜기</button></div>
       <div class="btns"><button class="btn primary" data-lu-img="1">🖼 그림으로 카톡에 보내기</button></div>` : "";
-    const histHtml = `<div class="section-title"><span>🏆 누적 기록</span><button class="smallbtn" id="luHist">${hist ? "새로고침" : "불러오기"}</button></div>
-      <div class="card">${hist ? (hist.length ? `<p class="note" style="margin-top:0">${esc(hist[0].play_date)} ~ ${esc(hist[hist.length - 1].play_date)} · ${new Set(hist.map((m) => m.play_date)).size}일 · ${hist.length}경기</p>${viewTable(hist, "h", true)}` : `<div class="note">저장된 기록이 아직 없어요.</div>`) : `<div class="note">'불러오기'를 누르면 지금까지 저장한 경기 기록을 사람별로 모아 보여 줘요.</div>`}</div>`;
+    const histHtml = `<div class="section-title"><span>🏆 누적 기록</span></div>
+      <div class="card">${histErr ? `<div class="note">이 기기의 기록을 읽지 못했어요.</div>` : hist.length ? `<p class="note" style="margin-top:0">${esc(hist[0].play_date)} ~ ${esc(hist[hist.length - 1].play_date)} · ${new Set(hist.map((m) => m.play_date)).size}일 · ${hist.length}경기</p>${viewTable(hist, "h", true)}` : `<div class="note">저장된 기록이 아직 없어요.</div>`}
+        <div class="btns"><button class="btn ghost" id="luBackup" ${hist.length ? "" : "disabled"}>💾 기록 백업</button><button class="btn ghost" id="luRestore">📂 백업 불러오기</button></div>
+        <input type="file" id="luFile" accept=".json,application/json" hidden>
+        <p class="note">기록은 이 기기에만 저장돼요. 휴대폰을 바꾸거나 앱을 지우기 전에 '기록 백업'을 해 두세요.</p></div>`;
 
     view.innerHTML = `
       <div class="card">
@@ -378,7 +383,6 @@
       save(); const y = window.scrollY; rerender(); window.scrollTo(0, y);
     });
     const nb = view.querySelector("#luNone"); if (nb) nb.onclick = () => keepY(() => { st.people.forEach((p) => { p.on = false; }); });
-    const store = ui && ui.store;
     view.querySelectorAll("[data-lu-sc]").forEach((el) => el.onchange = () => {
       const [g, i, k] = el.dataset.luSc.split("-").map(Number);
       const c = st.result.games[g - 1].courts[i];
@@ -390,20 +394,31 @@
       const y = window.scrollY; rerender(); window.scrollTo(0, y);
     });
     const svb = view.querySelector("#luSave");
-    if (svb) svb.onclick = async () => {
+    if (svb) svb.onclick = () => {
       if (!st.date) return toast("날짜를 먼저 넣어 주세요.");
       try {
-        svb.disabled = true;
-        await store.saveDayMatches(st.date, dayRows());
+        store.saveDayMatches(st.date, dayRows());
         st.result.savedAt = Date.now(); save();
-        hist = await store.listMatches();
         toast(`${st.date} 경기 ${dayRows().length}개를 저장했어요.`);
       } catch (e) { toast("저장 실패: " + e.message); }
       const y = window.scrollY; rerender(); window.scrollTo(0, y);
     };
-    view.querySelector("#luHist").onclick = async () => {
-      try { hist = await store.listMatches(); } catch (e) { return toast("불러오기 실패: " + e.message); }
-      const y = window.scrollY; rerender(); window.scrollTo(0, y);
+    view.querySelector("#luBackup").onclick = () => {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(hist)], { type: "application/json" }));
+      a.download = `라온_경기기록_${todayKST()}.json`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    };
+    const file = view.querySelector("#luFile");
+    view.querySelector("#luRestore").onclick = () => file.click();
+    file.onchange = async () => {
+      if (!file.files[0]) return;
+      try {
+        const n = store.merge(JSON.parse(await file.files[0].text()));
+        const y = window.scrollY; rerender(); window.scrollTo(0, y);
+        toast(n ? `경기 ${n}개를 불러왔어요.` : "새로 불러올 기록이 없어요. (같은 날짜는 이 기기 기록을 그대로 둬요)");
+      } catch (e) { file.value = ""; toast("불러오기 실패: 경기 기록 백업 파일인지 확인해 주세요."); }
     };
     const run = () => {
       if (dayRows().length && !st.result.savedAt && !confirm("입력한 스코어가 아직 저장되지 않았어요. 새로 짜면 스코어가 지워져요. 계속할까요?")) return;
