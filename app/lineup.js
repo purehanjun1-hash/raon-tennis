@@ -9,7 +9,9 @@
     ["이혜경", "여"], ["강소희", "여"], ["최재웅", "남"], ["김성원", "남"], ["김유찬", "남"], ["허영호", "남"], ["박경희", "여"],
   ];
   const TYPES = ["혼복", "남복", "여복"];
-  const person = (id, name, g, guest) => ({ id, name, g, guest, on: false, from: 1, to: 0 });
+  // pri: 1 계속 치기(자리가 되는 한 안 쉼) · 0 보통 · -1 더 쉬기(남보다 한 번쯤 더 쉼). 게스트는 처음에 '계속 치기'
+  const priOf = (guest) => (guest ? 1 : 0);
+  const person = (id, name, g, guest) => ({ id, name, g, guest, on: false, from: 1, to: 0, pri: priOf(guest) });
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const pad = (n) => String(n).padStart(2, "0");
   const toMin = (t) => { const [h, m] = String(t || "0:0").split(":").map(Number); return h * 60 + (m || 0); };
@@ -32,7 +34,7 @@
       const s = JSON.parse(localStorage.getItem(KEY) || "null");
       if (!s) return d;
       const byId = Object.fromEntries((s.people || []).map((p) => [p.id, p]));
-      const keep = (p, o) => Object.assign(p, o ? { on: !!o.on, from: o.from || 1, to: o.to || 0 } : {});
+      const keep = (p, o) => Object.assign(p, o ? { on: !!o.on, from: o.from || 1, to: o.to || 0, pri: [1, 0, -1].includes(o.pri) ? o.pri : p.pri } : {});
       const members = d.people.filter((p) => !p.guest).map((p) => keep(p, byId[p.id]));
       // 게스트 명단은 저장된 것을 그대로 (예전 '게스트1~4'는 버리고 새 기본 명단으로)
       const saved = (s.people || []).filter((p) => p.guest && !/^게스트\d$/.test(p.id));
@@ -95,13 +97,16 @@
       const avail = people.filter((p) => g >= (Number(p.from) || 1) && (!Number(p.to) || g <= Number(p.to)));
       const nCourts = Math.min(Number(st.courts) || 1, Math.floor(avail.length / 4));
       if (!nCourts) { games.push({ no: g, time: times[g - 1], courts: [], rest: avail.map((p) => p.name), short: true }); continue; }
+      // '계속 치기'부터 자리를 채우고, 남는 자리는 나머지가 돌아가며 침. 자리가 모자라면 '계속 치기'끼리 돌아가며 쉼
+      const eff = (p) => played[p.id] + (p.pri === -1 ? 1 : 0);
+      const slots = nCourts * 4;
       let best = null, bs = Infinity;
       for (let tr = 0; tr < 300; tr++) {
-        const pick = avail.map((p) => ({ p, k: played[p.id] * 10 - (restedLast[p.id] ? 6 : 0) + Math.random() * 9 }))
-          .sort((a, b) => a.k - b.k).slice(0, nCourts * 4).map((x) => x.p);
+        const pick = avail.map((p) => ({ p, k: eff(p) * 10 - (restedLast[p.id] ? 6 : 0) + Math.random() * 9 }))
+          .sort((a, b) => (b.p.pri === 1) - (a.p.pri === 1) || a.k - b.k).slice(0, slots).map((x) => x.p);
         const pickSet = new Set(pick);
         let score = 0;
-        pick.forEach((p) => { score += played[p.id] * 40; });
+        pick.forEach((p) => { score += eff(p) * 40; });
         avail.forEach((p) => { if (!pickSet.has(p) && restedLast[p.id]) score += 60; });
         for (const order of (tr % 3 === 0 ? orders : [orders[0]])) {
           const courts = partition(pick, order).map((c) => ({ type: c.type, teams: splitTeams(c.ps, c.type, hist) }));
@@ -256,6 +261,7 @@
         <div class="lu-when">
           <select data-lu-from="${i}" aria-label="몇 게임부터">${Array.from({ length: G }, (_, k) => opt(k + 1, p.from, `${k + 1}게임부터`)).join("")}</select>
           <select data-lu-to="${i}" aria-label="몇 게임까지">${opt(0, p.to, "끝까지")}${Array.from({ length: G }, (_, k) => opt(k + 1, p.to, `${k + 1}게임까지`)).join("")}</select>
+          <select data-lu-pri="${i}" class="pri${p.pri}" aria-label="쉬는 순서">${opt(1, p.pri, "계속 치기")}${opt(0, p.pri, "보통")}${opt(-1, p.pri, "더 쉬기")}</select>
         </div>
       </div>`; };
     const prioSel = (i) => `<select data-lu-prio="${i}">${TYPES.map((t) => opt(t, st.prio[i], t)).join("")}${i > 0 ? opt("", st.prio[i] || "", "사용 안 함") : ""}</select>`;
@@ -330,6 +336,7 @@
         <p class="step">오늘 경기 선수 <span class="lu-sum">${on.length}명 (남 ${mCnt} · 여 ${fCnt})</span></p>
         ${on.length ? on.map(row).join("") + `<div class="lu-quick" style="margin-top:8px"><button class="smallbtn" id="luNone">모두 빼기</button></div>` : `<div class="note">위의 회원·게스트 이름을 누르면 여기에 올라와요.</div>`}
         <p class="note">늦게 오는 사람은 '○게임부터', 일찍 가는 사람은 '○게임까지'로 정해 주세요. 게스트는 이름·성별을 여기서 바꿀 수 있어요.</p>
+        <p class="note">인원이 남아 쉬는 사람이 생기면 <b>'계속 치기'</b>인 사람은 자리가 되는 한 쉬지 않고, 나머지가 돌아가며 쉬어요. <b>'더 쉬기'</b>는 남보다 한 번쯤 더 쉬어요. 바꾼 뒤에는 '조 짜기'를 다시 눌러 주세요.</p>
         <div class="btns"><button class="btn primary" id="luRun" ${on.length < 4 ? "disabled" : ""}>${on.length < 4 ? "4명 이상 골라 주세요" : "조 짜기"}</button></div>
       </div>
       ${res}
@@ -366,13 +373,14 @@
     view.querySelectorAll("[data-lu-g]").forEach((el) => el.onchange = () => keepY(() => { st.people[Number(el.dataset.luG)].g = el.value; }));
     view.querySelectorAll("[data-lu-from]").forEach((el) => el.onchange = () => { const p = st.people[Number(el.dataset.luFrom)]; p.from = Number(el.value); if (p.to && p.to < p.from) p.to = p.from; save(); rerender(); });
     view.querySelectorAll("[data-lu-to]").forEach((el) => el.onchange = () => { const p = st.people[Number(el.dataset.luTo)]; p.to = Number(el.value); if (p.to && p.to < p.from) p.from = p.to; save(); rerender(); });
+    view.querySelectorAll("[data-lu-pri]").forEach((el) => el.onchange = () => keepY(() => { st.people[Number(el.dataset.luPri)].pri = Number(el.value); }));
     view.querySelector("#luAll").onclick = () => keepY(() => { st.people.forEach((p) => { if (!p.guest && !p.on) { p.on = true; p.from = 1; p.to = 0; } }); });
     view.querySelector("#luReset").onclick = () => {
       const unsaved = st.result && dayRows().length && !st.result.savedAt;
       const msg = "오늘 선수 체크와 조편성·스코어를 모두 지우고 처음부터 시작할까요?\n(게스트 이름, 게임 시간 설정, 이미 저장한 누적 기록은 그대로예요)"
         + (unsaved ? "\n\n⚠ 입력한 스코어가 아직 저장되지 않았어요." : "");
       if (!confirm(msg)) return;
-      st.people.forEach((p) => { p.on = false; p.from = 1; p.to = 0; });
+      st.people.forEach((p) => { p.on = false; p.from = 1; p.to = 0; p.pri = priOf(p.guest); });
       st.result = null; st.date = todayKST();
       save(); rerender(); window.scrollTo(0, 0);
       toast("리셋했어요. 오늘 선수를 다시 골라 주세요.");
