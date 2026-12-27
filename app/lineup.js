@@ -21,7 +21,7 @@
   function defaults() {
     return {
       date: todayKST(), courts: 2, games: 4, start: "18:30", len: 30, gap: 10,
-      prio: ["혼복", "남복", "여복"],
+      prio: ["혼복", "남복", "여복"], guestFirst: true,
       people: MEMBERS.map(([name, g]) => person(name, name, g, false))
         .concat(GUESTS.map(([name, g], i) => person("g" + (i + 1), name, g, true))),
       result: null,
@@ -40,7 +40,7 @@
       const saved = (s.people || []).filter((p) => p.guest && !/^게스트\d$/.test(p.id));
       const guests = saved.length ? saved.map((o) => keep(person(o.id, o.name || "게스트", o.g === "여" ? "여" : "남", true), o)) : d.people.filter((p) => p.guest);
       d.people = members.concat(guests);
-      ["courts", "games", "start", "len", "gap", "prio", "result", "view"].forEach((k) => { if (s[k] != null) d[k] = s[k]; });
+      ["courts", "games", "start", "len", "gap", "prio", "guestFirst", "result", "view"].forEach((k) => { if (s[k] != null) d[k] = s[k]; });
       d.date = todayKST(); // 날짜는 열 때마다 오늘로 (바꿀 수 있음)
       if (s.result && s.date) d.date = s.date;
       return d;
@@ -105,14 +105,15 @@
         const pick = avail.map((p) => ({ p, k: eff(p) * 10 - (restedLast[p.id] ? 6 : 0) + Math.random() * 9 }))
           .sort((a, b) => (b.p.pri === 1) - (a.p.pri === 1) || a.k - b.k).slice(0, slots).map((x) => x.p);
         const pickSet = new Set(pick);
+        // 점수가 낮을수록 좋음. 세기: 고르게 치기·연속 쉼 > 경기 종류 순위 > 짝·상대 반복
         let score = 0;
-        pick.forEach((p) => { score += eff(p) * 40; });
-        avail.forEach((p) => { if (!pickSet.has(p) && restedLast[p.id]) score += 60; });
+        pick.forEach((p) => { score += eff(p) * 4000; });
+        avail.forEach((p) => { if (!pickSet.has(p) && restedLast[p.id]) score += 6000; });
         for (const order of (tr % 3 === 0 ? orders : [orders[0]])) {
           const courts = partition(pick, order).map((c) => ({ type: c.type, teams: splitTeams(c.ps, c.type, hist) }));
           let s = score;
           courts.forEach((c) => {
-            s += c.type === "자유" ? 80 : prio.indexOf(c.type) * 15;
+            s += c.type === "자유" ? 8000 : [0, 1000, 1100][prio.indexOf(c.type)]; // 2·3순위 차이는 작게: 1순위 경기 수가 가장 중요
             c.teams.forEach((t) => { s += (hist.partner[pkey(t[0].id, t[1].id)] || 0) * 25; });
             c.teams[0].forEach((x) => c.teams[1].forEach((y) => { s += (hist.opp[pkey(x.id, y.id)] || 0) * 4; }));
           });
@@ -319,9 +320,13 @@
       </div>
 
       <div class="card">
-        <p class="step">우선 경기 방식</p>
+        <p class="step">⭐ 우선순위</p>
+        <div class="lu-pr"><b>게스트 우선</b><span class="seg" role="group" aria-label="게스트 우선">
+          <button type="button" data-lu-gf="1" class="${st.guestFirst ? "on" : ""}" aria-pressed="${!!st.guestFirst}">켜기</button><button type="button" data-lu-gf="0" class="${st.guestFirst ? "" : "on"}" aria-pressed="${!st.guestFirst}">끄기</button></span></div>
+        <p class="note">${st.guestFirst ? "인원이 남으면 회원이 먼저 쉬고, 게스트는 자리가 되는 한 계속 쳐요." : "게스트도 회원과 똑같이 돌아가며 쉬어요."}</p>
+        <div class="lu-pr"><b>경기 종류 순서</b></div>
         <div class="row3">${[0, 1, 2].map((i) => `<div class="field"><label>${i + 1}순위</label>${prioSel(i)}</div>`).join("")}</div>
-        <p class="note">1순위로 최대한 짜고, 남녀 수가 안 맞으면 다음 순위로 짜요. 어느 것도 안 되면 '복식'(섞어서)으로 짜요.</p>
+        <p class="note">혼복·남복·여복 중 먼저 하고 싶은 것을 1순위로 골라 주세요. 1순위로 최대한 짜고, 남녀 수가 안 맞으면 다음 순위로 짜요. 어느 것도 안 되면 '복식'(섞어서)으로 짜요. 바꾼 뒤에는 '조 짜기'를 다시 눌러 주세요.</p>
       </div>
 
       <div class="card">
@@ -362,12 +367,17 @@
       st.prio = p.filter((x, k) => x || k > 0); if (!st.prio[0]) st.prio[0] = "혼복";
       save(); rerender();
     });
+    // 게스트 전체를 한 번에 '계속 치기' 또는 '보통'으로. 그 뒤에 한 명씩 따로 바꿀 수 있음
+    view.querySelectorAll("[data-lu-gf]").forEach((el) => el.onclick = () => keepY(() => {
+      st.guestFirst = el.dataset.luGf === "1";
+      st.people.forEach((p) => { if (p.guest) p.pri = st.guestFirst ? 1 : 0; });
+    }));
     const keepY = (fn) => { const y = window.scrollY; fn(); save(); rerender(); window.scrollTo(0, y); };
     view.querySelectorAll("[data-lu-tog]").forEach((el) => el.onclick = () => keepY(() => { const p = st.people[Number(el.dataset.luTog)]; p.on = !p.on; if (p.on) { p.from = 1; p.to = 0; } }));
     view.querySelectorAll("[data-lu-off]").forEach((el) => el.onclick = () => keepY(() => { st.people[Number(el.dataset.luOff)].on = false; }));
     view.querySelector("#luAddG").onclick = () => keepY(() => {
       const n = st.people.filter((p) => p.guest).length + 1;
-      st.people.push(Object.assign(person("g" + Date.now(), "새 게스트" + n, "남", true), { on: true }));
+      st.people.push(Object.assign(person("g" + Date.now(), "새 게스트" + n, "남", true), { on: true, pri: st.guestFirst ? 1 : 0 }));
     });
     view.querySelectorAll("[data-lu-name]").forEach((el) => el.onchange = () => { const p = st.people[Number(el.dataset.luName)]; const v = el.value.trim(); if (v) p.name = v; keepY(() => {}); });
     view.querySelectorAll("[data-lu-g]").forEach((el) => el.onchange = () => keepY(() => { st.people[Number(el.dataset.luG)].g = el.value; }));
@@ -377,10 +387,10 @@
     view.querySelector("#luAll").onclick = () => keepY(() => { st.people.forEach((p) => { if (!p.guest && !p.on) { p.on = true; p.from = 1; p.to = 0; } }); });
     view.querySelector("#luReset").onclick = () => {
       const unsaved = st.result && dayRows().length && !st.result.savedAt;
-      const msg = "오늘 선수 체크와 조편성·스코어를 모두 지우고 처음부터 시작할까요?\n(게스트 이름, 게임 시간 설정, 이미 저장한 누적 기록은 그대로예요)"
+      const msg = "오늘 선수 체크와 조편성·스코어를 모두 지우고 처음부터 시작할까요?\n(게스트 이름, 게임 시간·우선순위 설정, 이미 저장한 누적 기록은 그대로예요)"
         + (unsaved ? "\n\n⚠ 입력한 스코어가 아직 저장되지 않았어요." : "");
       if (!confirm(msg)) return;
-      st.people.forEach((p) => { p.on = false; p.from = 1; p.to = 0; p.pri = priOf(p.guest); });
+      st.people.forEach((p) => { p.on = false; p.from = 1; p.to = 0; p.pri = priOf(p.guest && st.guestFirst); });
       st.result = null; st.date = todayKST();
       save(); rerender(); window.scrollTo(0, 0);
       toast("리셋했어요. 오늘 선수를 다시 골라 주세요.");
